@@ -23,17 +23,38 @@ function challenge(now = new Date()){
 
 let mode='solo',stage=0,player=0,scores=[0,0],turns=[0,0],rating=3,completed=false,week=challenge(),activeTab='play';
 let original=null,reversed=null,attempt=null,result=null;
-let ctx=null,source=null,recorder=null,stream=null,recordStart=0,timer=null,preparing=false,decoding=false,epoch=0;
+let ctx=null,source=null,playbackURL=null,recorder=null,stream=null,recordStart=0,timer=null,preparing=false,decoding=false,epoch=0;
 let message='';
 function busy(){return preparing||decoding||recorder!==null;}
 function textMessage(text){message=text;$('message').textContent=text;}
-function getContext(){const Audio=window.AudioContext||window.webkitAudioContext;if(!Audio)throw Error('Dieser Browser unterstützt keine Audioverarbeitung.');if(!ctx||ctx.state==='closed')ctx=new Audio();return ctx;}
+function getContext(){const Offline=window.OfflineAudioContext||window.webkitOfflineAudioContext;const Audio=window.AudioContext||window.webkitAudioContext;if(!ctx||ctx.state==='closed'){if(Offline)ctx=new Offline(1,1,44100);else if(Audio)ctx=new Audio();else throw Error('Dieser Browser unterstützt keine Audioverarbeitung.');}return ctx;}
+function setAudioSession(type){try{if(navigator.audioSession)navigator.audioSession.type=type;}catch{}}
+// Normalize the captured signal once, before reversing, so both versions have the same gain.
+function normalizeRecording(buffer){
+  let peak=0;for(let ch=0;ch<buffer.numberOfChannels;ch++){const data=buffer.getChannelData(ch);for(const sample of data)peak=Math.max(peak,Math.abs(sample));}
+  if(peak<0.0007)throw Error('Die Aufnahme ist kaum hörbar. Prüfe dein Mikrofon und sprich etwas näher hinein.');
+  let sum=0,count=0;const threshold=peak*0.08;
+  for(let ch=0;ch<buffer.numberOfChannels;ch++){const data=buffer.getChannelData(ch);for(const x of data){if(Math.abs(x)>threshold){sum+=x*x;count++;}}}
+  const rms=Math.sqrt(sum/Math.max(1,count));const gain=Math.min(32,Math.max(0.5,0.22/Math.max(rms,0.0001),0.65/peak));
+  for(let ch=0;ch<buffer.numberOfChannels;ch++){const data=buffer.getChannelData(ch);for(let i=0;i<data.length;i++){const x=data[i]*gain;data[i]=Math.sign(x)*Math.min(0.92,Math.abs(x)<=0.72?Math.abs(x):0.72+0.20*Math.tanh((Math.abs(x)-0.72)/0.20));}}
+  return buffer;
+}
+// PCM WAV through a media element uses the normal media output path, including on iPhone.
+function bufferToWav(buffer){
+  const channels=buffer.numberOfChannels,frames=buffer.length,size=frames*channels*2;
+  const bytes=new ArrayBuffer(44+size),view=new DataView(bytes);
+  const label=(offset,name)=>{for(let i=0;i<name.length;i++)view.setUint8(offset+i,name.charCodeAt(i));};
+  label(0,'RIFF');view.setUint32(4,36+size,true);label(8,'WAVE');label(12,'fmt ');view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,channels,true);view.setUint32(24,buffer.sampleRate,true);view.setUint32(28,buffer.sampleRate*channels*2,true);view.setUint16(32,channels*2,true);view.setUint16(34,16,true);label(36,'data');view.setUint32(40,size,true);
+  const data=Array.from({length:channels},(_,i)=>buffer.getChannelData(i));let offset=44;
+  for(let frame=0;frame<frames;frame++)for(let ch=0;ch<channels;ch++){const x=Math.max(-1,Math.min(1,data[ch][frame]));view.setInt16(offset,Math.round(x*(x<0?32768:32767)),true);offset+=2;}
+  return new Blob([bytes],{type:'audio/wav'});
+}
 function reverseBuffer(input,context=getContext()){
   const output=context.createBuffer(input.numberOfChannels,input.length,input.sampleRate);
   for(let ch=0;ch<input.numberOfChannels;ch++){const src=input.getChannelData(ch),dst=output.getChannelData(ch);for(let i=0,j=src.length-1;i<src.length;i++,j--)dst[i]=src[j];}
   return output;
 }
-function stopPlayback(){if(source){const s=source;source=null;try{s.stop();}catch{}try{s.disconnect();}catch{}}}
+function stopPlayback(){if(source){const player=source;source=null;player.onended=null;player.onerror=null;player.pause();player.removeAttribute('src');player.load();}if(playbackURL){URL.revokeObjectURL(playbackURL);playbackURL=null;}setAudioSession('auto');}
 function releaseStream(){if(stream)stream.getTracks().forEach(track=>track.stop());stream=null;}
 function clearTimer(){if(timer){clearInterval(timer);timer=null;}}
 function cancelAudio(){
@@ -50,8 +71,8 @@ async function startRecord(){
   if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder){textMessage('Für Aufnahmen benötigst du HTTPS und einen aktuellen Browser (Safari, Chrome oder Firefox).');return;}
   stopPlayback();const token=++epoch;const isAttempt=stage===1;preparing=true;message='';render();
   try{
-    const audio=getContext();await audio.resume();
-    const mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false},video:false});
+    setAudioSession('play-and-record');
+    const mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:true,autoGainControl:true,channelCount:1},video:false});
     if(token!==epoch){mic.getTracks().forEach(t=>t.stop());return;}
     stream=mic;
     const types=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus','audio/webm'];
@@ -63,14 +84,15 @@ async function startRecord(){
     r.onerror=()=>{if(token!==epoch)return;cancelAudio();message='Aufnahme fehlgeschlagen. Bitte versuche es erneut.';render();};
     r.onstop=async()=>{
       if(token!==epoch)return;
-      recorder=null;clearTimer();releaseStream();decoding=true;render();
+      recorder=null;clearTimer();releaseStream();setAudioSession('auto');decoding=true;render();
       try{
         const blob=new Blob(chunks,{type:r.mimeType||type||''});
         if(!blob.size)throw Error('Die Aufnahme ist leer.');
-        const decoded=await audio.decodeAudioData(await blob.arrayBuffer());
+        const audio=getContext();const decoded=await audio.decodeAudioData(await blob.arrayBuffer());
         if(token!==epoch)return;
         if(decoded.duration<0.45)throw Error('Die Aufnahme ist zu kurz. Sprich mindestens eine halbe Sekunde.');
         if(decoded.duration>maxSeconds+2)throw Error('Die Aufnahme ist zu lang.');
+        normalizeRecording(decoded);
         const flipped=reverseBuffer(decoded,audio);
         if(isAttempt){attempt=decoded;result=flipped;stage=2;}else{original=decoded;reversed=flipped;stage=1;}
         message='';
@@ -86,8 +108,15 @@ async function playClip(name,slow=false){
   if(busy())return;
   const buffer={original,reversed,attempt,result}[name];if(!buffer)return;
   const token=epoch;stopPlayback();textMessage('');
-  try{const audio=getContext();await audio.resume();if(token!==epoch||busy())return;stopPlayback();const s=audio.createBufferSource();s.buffer=buffer;s.playbackRate.value=slow ? 0.7 : 1;s.connect(audio.destination);source=s;s.onended=()=>{if(source===s){source=null;render();}};s.start();render();}
-  catch(err){textMessage(safeError(err));}
+  let player=null;
+  try{
+    setAudioSession('playback');playbackURL=URL.createObjectURL(bufferToWav(buffer));
+    player=new Audio();player.preload='auto';player.src=playbackURL;player.volume=1;player.defaultPlaybackRate=slow?0.7:1;player.playbackRate=player.defaultPlaybackRate;player.preservesPitch=true;source=player;
+    player.onended=()=>{if(source===player){stopPlayback();render();}};
+    player.onerror=()=>{if(source===player){stopPlayback();message='Wiedergabe fehlgeschlagen. Bitte versuche es erneut.';render();}};
+    // Call play directly from the button gesture (important for mobile Safari).
+    await player.play();if(token===epoch&&source===player)render();
+  }catch(err){if(!player||source===player){stopPlayback();message='Wiedergabe fehlgeschlagen. Prüfe die Medienlautstärke und versuche es erneut.';render();}}
 }
 function saveRound(){
   if(stage!==2||completed)return;
@@ -119,7 +148,7 @@ function render(){
   $('mode-info').innerHTML=info;
   let html='';
   if(stage===0){html='<h1>Sag etwas.</h1><p class="intro">Nimm ein Wort oder einen kurzen Satz auf. Jede Sprache ist erlaubt.</p>'+recorderPanel();}
-  if(stage===1){html='<h1>Hör genau hin.</h1><p class="intro">Höre deine Aufnahme rückwärts. Versuche anschließend, die Laute genauso nachzusprechen.</p><div class="panel">'+playBtn('Rückwärts anhören','reversed')+playBtn('Langsam anhören','reversed',true)+'</div>'+recorderPanel();}
+  if(stage===1){html='<h1>Hör genau hin.</h1><p class="intro">Höre deine Aufnahme rückwärts. Versuche anschließend, die Laute genauso nachzusprechen.</p><div class="panel">'+playBtn('Rückwärts anhören','reversed')+playBtn('Langsam anhören','reversed',true)+playBtn('Original testen','original')+'<p class="helper" style="margin-top:10px">Tipp: Stelle bei der Wiedergabe die Medienlautstärke deines Geräts ein.</p></div>'+recorderPanel();}
   if(stage===2){html='<h1>Wie nah bist du dran?</h1><p class="intro">Dein Versuch wurde wieder umgedreht. Vergleiche ihn mit der ursprünglichen Aufnahme.</p><div class="panel">'+playBtn('Original','original')+playBtn('Dein umgedrehter Versuch','result')+playBtn('Dein gesprochener Versuch','attempt')+'</div>';
     if(!completed){html+='<div class="panel"><h2>Wie ähnlich klingt es?</h2><p class="helper">'+(mode==='party'?'Bewertet gemeinsam, wie gut der Versuch gelungen ist.':'Bewerte deinen Versuch selbst.')+'</p><div class="rate" aria-label="Bewertung">'+[1,2,3,4,5].map(n=>'<button data-rating="'+n+'" aria-pressed="'+(rating===n)+'">'+n+'</button>').join('')+'</div><div class="scale"><span>Kaum ähnlich</span><span>Sehr ähnlich</span></div></div><button class="primary" id="finish">Runde abschließen</button><button class="quiet" id="retry">Noch einmal versuchen</button>';}
     else{html+='<div class="panel"><h2>Runde geschafft!</h2><p class="helper">Deine Bewertung: '+rating+' von 5 Punkten.</p></div><button class="primary" id="next">'+(mode==='party'?'Nächste Person':'Neue Runde')+' →</button>';}
