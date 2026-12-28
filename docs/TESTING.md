@@ -1,6 +1,6 @@
 # Release test checklist
 
-Automated XCTest coverage: PCM reversal and channel order, weekly calendar boundary, history persistence/deletion, party reset. The CI workflow is provided but has not run in the source authoring environment.
+Automated XCTest coverage: PCM reversal and channel order, weekly calendar boundary, history persistence/deletion, party reset. GitHub Actions run #1 built the app on Xcode 16.4 and passed all five automated tests with zero failures. Manual checks below remain outstanding.
 
 Physical iPhone:
 - Clean install and microphone denied, then enabled in Settings; no crash or stuck UI.

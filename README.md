@@ -43,4 +43,4 @@ xcodebuild -project Backwards.xcodeproj -scheme Backwards \
 
 Choose an installed simulator name if that name is unavailable. The included GitHub Actions workflow discovers an available iPhone simulator and runs build & XCTest on macOS.
 
-This source was prepared in a Linux environment without Xcode or Apple SDKs; Apple-platform build, simulator, StoreKit and real-device validation are outstanding. Do not treat the source as an already tested App Store binary.
+Verified on GitHub Actions with Xcode 16.4: simulator build succeeded and all five XCTest cases passed (run [#1](https://github.com/czarina28/Backwards/actions/runs/52379503155)). Physical-device microphone testing, interactive StoreKit testing, signing, TestFlight, and App Store review remain outstanding. This is not a signed App Store binary.
