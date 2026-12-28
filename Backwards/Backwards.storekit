@@ -1,0 +1,47 @@
+{
+  "identifier" : "75A530EF-4A01-4070-98AF-FF2ADE9A3295",
+  "nonRenewingSubscriptions" : [],
+  "products" : [],
+  "settings" : {
+    "_failTransactionsEnabled" : false,
+    "_locale" : "de_DE",
+    "_storefront" : "DEU",
+    "_storeKitErrors" : []
+  },
+  "subscriptionGroups" : [
+    {
+      "id" : "F4DF7D2D-E06A-4699-9156-067F7AC2C839",
+      "localizations" : [],
+      "name" : "BACKWARDS Unlimited",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "19.99",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "0DBAA67F-6757-4423-AC46-EB86EAF49D04",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "Unlimited solo, party and weekly challenges.",
+              "displayName" : "BACKWARDS Unlimited",
+              "locale" : "en_US"
+            },
+            {
+              "description" : "Unbegrenzt spielen: Solo, Party und Wochenaufgaben.",
+              "displayName" : "BACKWARDS Unlimited",
+              "locale" : "de_DE"
+            }
+          ],
+          "productID" : "com.czarina28.backwards.unlimited.weekly",
+          "recurringSubscriptionPeriod" : "P1W",
+          "referenceName" : "Unlimited Weekly",
+          "subscriptionGroupID" : "F4DF7D2D-E06A-4699-9156-067F7AC2C839",
+          "type" : "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version" : { "major" : 3, "minor" : 0 }
+}
