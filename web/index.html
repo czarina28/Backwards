@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#11181c">
+  <meta name="description" content="Sprich einen Satz, höre ihn rückwärts und versuche, ihn nachzusprechen.">
+  <title>BACKWARDS – Das Rückwärtsspiel</title>
+  <link rel="icon" href="icon.png">
+  <link rel="apple-touch-icon" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="game.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="masthead">
+      <a class="brand" href="./" aria-label="Backwards Startseite"><span class="mark" aria-hidden="true">⇄</span><span>BACKWARDS</span></a>
+      <span class="beta">BETA</span>
+    </header>
+    <main>
+      <nav class="tabs" aria-label="Navigation">
+        <button data-tab="play" aria-selected="true">Spielen</button>
+        <button data-tab="history" aria-selected="false">Verlauf</button>
+        <button data-tab="settings" aria-selected="false">Einstellungen</button>
+      </nav>
+      <section id="play" class="view">
+        <div class="modes" aria-label="Spielmodus">
+          <button data-mode="solo" aria-pressed="true">Solo</button>
+          <button data-mode="party" aria-pressed="false">Party</button>
+          <button data-mode="weekly" aria-pressed="false">Wochenaufgabe</button>
+        </div>
+        <div id="mode-info"></div>
+        <div class="progress" aria-label="Spielfortschritt">
+          <span class="current" data-step="0"><b>1</b><span>Aufnehmen</span></span>
+          <span data-step="1"><b>2</b><span>Nachsprechen</span></span>
+          <span data-step="2"><b>3</b><span>Vergleichen</span></span>
+        </div>
+        <div id="game"></div>
+        <p id="message" role="status" aria-live="polite"></p>
+        <button id="discard" class="quiet" hidden>Runde verwerfen</button>
+      </section>
+      <section id="history" class="view" hidden>
+        <h1>Dein Verlauf</h1>
+        <div id="round-list"></div>
+      </section>
+      <section id="settings" class="view" hidden>
+        <h1>Einstellungen</h1>
+        <div class="panel">
+          <label class="setting"><span><strong>Spielverlauf speichern</strong><small>Nur Datum, Modus und Bewertung. Keine Audiodaten.</small></span><input id="save-history" type="checkbox"></label>
+          <button class="secondary danger" id="delete-all">Verlauf und aktuelle Aufnahmen löschen</button>
+        </div>
+        <div class="panel privacy">
+          <h2>Deine Stimme bleibt bei dir.</h2>
+          <p>Alle Aufnahmen werden im Browser verarbeitet. Nichts wird hochgeladen. Die Audiodaten werden verworfen, sobald du eine neue Runde beginnst, die aktuelle Runde verwirfst oder die Seite neu lädst.</p>
+          <p>Dein Mikrofon wird nur bei einer Aufnahme verwendet. Du kannst die Berechtigung jederzeit in deinen Browsereinstellungen entziehen.</p>
+          <p>Die Beta ist kostenlos und erfordert kein Konto.</p>
+        </div>
+      </section>
+    </main>
+    <footer>Sprich. Dreh um. Sprich nach.</footer>
+  </div>
+</body>
+</html>
