@@ -31,7 +31,9 @@ try:
         page.get_by_role("button",name="Aufnahme stoppen").click()
         page.get_by_role("heading",name="Hör genau hin.").wait_for(timeout=15000)
         assert page.get_by_role("button",name="Original testen").is_visible()
-        assert page.evaluate("""async () => {const a=getContext(), b=a.createBuffer(1,4,44100);b.getChannelData(0).set([0.01,-0.01,0.005,-0.005]);normalizeRecording(b);const values=Array.from(b.getChannelData(0));const wav=await bufferToWav(b).arrayBuffer();const v=new DataView(wav);return Math.max(...values.map(Math.abs))>0.2 && Math.max(...values.map(Math.abs))<=0.92 && v.getInt16(44,true)>5000 && v.getUint32(40,true)===8;}""")
+        assert page.evaluate("captureMethod === 'PCM'")
+        assert page.evaluate("""() => {const a=original.getChannelData(0), b=reversed.getChannelData(0);return a.length===b.length && a.every((v,i)=>v===b[b.length-1-i]);}""")
+        assert page.evaluate("""async () => {const a=getContext(), b=a.createBuffer(1,4,44100);b.getChannelData(0).set([0.01,-0.01,0.005,-0.005]);normalizeRecording(b);const values=Array.from(b.getChannelData(0));const wav=await bufferToWav(b).arrayBuffer();const v=new DataView(wav);return Math.max(...values.map(Math.abs))>0.2 && Math.max(...values.map(Math.abs))<=0.92 && Math.abs(values[0]/values[2]-2)<0.0001 && v.getInt16(44,true)>5000 && v.getUint32(40,true)===8;}""")
         assert page.evaluate("""() => {try{normalizeRecording(getContext().createBuffer(1,100,44100));return false;}catch{return true;}}""")
         page.get_by_role("button",name="Rückwärts anhören").click()
         page.wait_for_function("() => source && !source.paused && source.currentTime > 0.05",timeout=10000)
@@ -59,7 +61,7 @@ try:
         page.get_by_role("button",name="Wochenaufgabe").click()
         assert page.get_by_text("Aufgabe der Woche").is_visible()
         assert not errors, errors
-        print("PASS: German UI, mobile viewport, stereo reversal, actual microphone capture, playback, imitation, rating, party turns, history persistence/deletion, and weekly prompt.")
+        print("PASS: German UI, mobile viewport, exact stereo reversal, raw PCM microphone capture, linear gain, sample-exact reverse, playback, imitation, rating, party turns, history persistence/deletion, and weekly prompt.")
         browser.close()
 finally:
     server.terminate()

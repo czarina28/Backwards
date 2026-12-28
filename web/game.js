@@ -23,7 +23,7 @@ function challenge(now = new Date()){
 
 let mode='solo',stage=0,player=0,scores=[0,0],turns=[0,0],rating=3,completed=false,week=challenge(),activeTab='play';
 let original=null,reversed=null,attempt=null,result=null;
-let ctx=null,source=null,playbackURL=null,recorder=null,stream=null,recordStart=0,timer=null,preparing=false,decoding=false,epoch=0;
+let ctx=null,source=null,playbackURL=null,recorder=null,stream=null,captureContext=null,captureMethod=null,recordStart=0,timer=null,preparing=false,decoding=false,epoch=0;
 let message='';
 function busy(){return preparing||decoding||recorder!==null;}
 function textMessage(text){message=text;$('message').textContent=text;}
@@ -33,10 +33,9 @@ function setAudioSession(type){try{if(navigator.audioSession)navigator.audioSess
 function normalizeRecording(buffer){
   let peak=0;for(let ch=0;ch<buffer.numberOfChannels;ch++){const data=buffer.getChannelData(ch);for(const sample of data)peak=Math.max(peak,Math.abs(sample));}
   if(peak<0.0007)throw Error('Die Aufnahme ist kaum hörbar. Prüfe dein Mikrofon und sprich etwas näher hinein.');
-  let sum=0,count=0;const threshold=peak*0.08;
-  for(let ch=0;ch<buffer.numberOfChannels;ch++){const data=buffer.getChannelData(ch);for(const x of data){if(Math.abs(x)>threshold){sum+=x*x;count++;}}}
-  const rms=Math.sqrt(sum/Math.max(1,count));const gain=Math.min(32,Math.max(0.5,0.22/Math.max(rms,0.0001),0.65/peak));
-  for(let ch=0;ch<buffer.numberOfChannels;ch++){const data=buffer.getChannelData(ch);for(let i=0;i<data.length;i++){const x=data[i]*gain;data[i]=Math.sign(x)*Math.min(0.92,Math.abs(x)<=0.72?Math.abs(x):0.72+0.20*Math.tanh((Math.abs(x)-0.72)/0.20));}}
+  // A single linear gain: no compression, limiting, denoising or spectral changes.
+  const gain=Math.min(24,0.90/peak);
+  for(let ch=0;ch<buffer.numberOfChannels;ch++){const data=buffer.getChannelData(ch);for(let i=0;i<data.length;i++)data[i]*=gain;}
   return buffer;
 }
 // PCM WAV through a media element uses the normal media output path, including on iPhone.
@@ -56,51 +55,95 @@ function reverseBuffer(input,context=getContext()){
 }
 function stopPlayback(){if(source){const player=source;source=null;player.onended=null;player.onerror=null;player.pause();player.removeAttribute('src');player.load();}if(playbackURL){URL.revokeObjectURL(playbackURL);playbackURL=null;}setAudioSession('auto');}
 function releaseStream(){if(stream)stream.getTracks().forEach(track=>track.stop());stream=null;}
+async function closeCaptureContext(){const c=captureContext;captureContext=null;if(c&&c.state!=='closed')try{await c.close();}catch{}}
 function clearTimer(){if(timer){clearInterval(timer);timer=null;}}
 function cancelAudio(){
   epoch++;preparing=false;decoding=false;clearTimer();
-  if(recorder){const r=recorder;recorder=null;r.onstop=null;r.ondataavailable=null;r.onerror=null;if(r.state!=='inactive')try{r.stop();}catch{}}
-  releaseStream();stopPlayback();
+  if(recorder){const r=recorder;recorder=null;if(r.cancel)r.cancel();else{r.onstop=null;r.ondataavailable=null;r.onerror=null;if(r.state!=='inactive')try{r.stop();}catch{}}}
+  releaseStream();void closeCaptureContext();stopPlayback();
 }
 function reset(){cancelAudio();original=reversed=attempt=result=null;stage=0;rating=3;completed=false;week=challenge();message='';render();}
 function selectMode(newMode){if(busy()||stage!==0)return;mode=newMode;player=0;scores=Array(scores.length).fill(0);turns=Array(scores.length).fill(0);reset();}
 function safeError(err){if(err?.name==='NotAllowedError'||err?.name==='PermissionDeniedError')return 'Mikrofonzugriff wurde verweigert. Erlaube den Zugriff in deinen Browsereinstellungen.';if(err?.name==='NotFoundError')return 'Kein Mikrofon gefunden.';return err?.message||'Audio konnte nicht verarbeitet werden. Bitte versuche es erneut.';}
+// Finalize either a raw PCM capture or a compatible encoded fallback.
+async function finishCapture(token,isAttempt,decode,method){
+  if(token!==epoch)return;
+  recorder=null;clearTimer();releaseStream();decoding=true;render();
+  try{
+    await closeCaptureContext();
+    if(token!==epoch)return;
+    setAudioSession('auto');
+    const decoded=await decode();
+    if(token!==epoch)return;
+    if(decoded.duration<0.45)throw Error('Die Aufnahme ist zu kurz. Sprich mindestens eine halbe Sekunde.');
+    if(decoded.duration>maxSeconds+2)throw Error('Die Aufnahme ist zu lang.');
+    normalizeRecording(decoded);
+    const flipped=reverseBuffer(decoded);
+    if(isAttempt){attempt=decoded;result=flipped;stage=2;}else{original=decoded;reversed=flipped;stage=1;}
+    captureMethod=method;message='';
+  }catch(err){if(token===epoch)message=safeError(err);}
+  finally{if(token===epoch){decoding=false;render();}}
+}
+function startTimer(){
+  preparing=false;recordStart=performance.now();render();
+  timer=setInterval(()=>{const elapsed=(performance.now()-recordStart)/1000;const t=$('timer');if(t)t.textContent=Math.min(maxSeconds,elapsed).toFixed(1).replace('.',',')+' / 15 s';if(elapsed>=maxSeconds)stopRecord();},100);
+}
 async function startRecord(){
   if(recorder){stopRecord();return;}
   if(busy()||stage===2)return;
-  if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder){textMessage('Für Aufnahmen benötigst du HTTPS und einen aktuellen Browser (Safari, Chrome oder Firefox).');return;}
+  if(!navigator.mediaDevices?.getUserMedia){textMessage('Für Aufnahmen benötigst du HTTPS und einen aktuellen Browser (Safari, Chrome oder Firefox).');return;}
   stopPlayback();const token=++epoch;const isAttempt=stage===1;preparing=true;message='';render();
   try{
     setAudioSession('play-and-record');
-    const mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:true,autoGainControl:true,channelCount:1},video:false});
+    // Keep the microphone signal as natural as the browser allows.
+    const Audio=window.AudioContext||window.webkitAudioContext;
+    let resume=null;
+    if(Audio&&window.AudioWorkletNode){
+      try{captureContext=new Audio();resume=captureContext.resume().catch(()=>{});}catch{captureContext=null;}
+    }
+    const mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1},video:false});
     if(token!==epoch){mic.getTracks().forEach(t=>t.stop());return;}
     stream=mic;
-    const types=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus','audio/webm'];
+    if(captureContext?.audioWorklet){
+      try{
+        const capture=captureContext;
+        await resume;await capture.resume();
+        await capture.audioWorklet.addModule(new URL('pcm-capture.js?v=3',document.baseURI).href);
+        if(token!==epoch)return;
+        const input=capture.createMediaStreamSource(mic);
+        const node=new AudioWorkletNode(capture,'backwards-pcm',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1],channelCount:1,channelCountMode:'explicit',processorOptions:{seconds:maxSeconds}});
+        const mute=capture.createGain();mute.gain.value=0;
+        let fallbackTimer=null;
+        const clean=()=>{clearTimeout(fallbackTimer);node.port.onmessage=null;node.onprocessorerror=null;try{input.disconnect();node.disconnect();mute.disconnect();node.port.close();}catch{}};
+        const fail=()=>{if(token!==epoch)return;clean();cancelAudio();message='Aufnahme fehlgeschlagen. Bitte versuche es erneut.';render();};
+        const r={state:'recording',stop(){if(r.state!=='recording')return;r.state='inactive';node.port.postMessage('stop');fallbackTimer=setTimeout(fail,1800);},cancel:clean};
+        recorder=r;
+        node.port.onmessage=e=>{
+          if(token!==epoch||e.data?.type!=='pcm')return;
+          r.state='inactive';clean();
+          const samples=e.data.samples,rate=capture.sampleRate;
+          void finishCapture(token,isAttempt,async()=>{if(!samples.length)throw Error('Die Aufnahme ist leer.');const buffer=getContext().createBuffer(1,samples.length,rate);buffer.copyToChannel(samples,0);return buffer;},'PCM');
+        };
+        node.onprocessorerror=fail;
+        input.connect(node);node.connect(mute);mute.connect(capture.destination);
+        startTimer();return;
+      }catch(err){
+        // Some older browser engines cannot run an AudioWorklet. Fall back to a high bitrate recorder.
+        if(token!==epoch)return;
+        if(recorder?.cancel)recorder.cancel();recorder=null;
+        await closeCaptureContext();
+        if(token!==epoch)return;
+      }
+    }else{await closeCaptureContext();if(token!==epoch)return;}
+    if(!window.MediaRecorder)throw Error('Dieser Browser unterstützt keine kompatible Mikrofonaufnahme.');
+    const types=['audio/mp4','audio/webm;codecs=opus','audio/ogg;codecs=opus','audio/webm'];
     const type=types.find(t=>MediaRecorder.isTypeSupported?.(t));
-    const r=type?new MediaRecorder(mic,{mimeType:type}):new MediaRecorder(mic);
-    const chunks=[];
-    recorder=r;
+    const r=new MediaRecorder(mic,{...(type?{mimeType:type}:{}),audioBitsPerSecond:256000});
+    const chunks=[];recorder=r;
     r.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
     r.onerror=()=>{if(token!==epoch)return;cancelAudio();message='Aufnahme fehlgeschlagen. Bitte versuche es erneut.';render();};
-    r.onstop=async()=>{
-      if(token!==epoch)return;
-      recorder=null;clearTimer();releaseStream();setAudioSession('auto');decoding=true;render();
-      try{
-        const blob=new Blob(chunks,{type:r.mimeType||type||''});
-        if(!blob.size)throw Error('Die Aufnahme ist leer.');
-        const audio=getContext();const decoded=await audio.decodeAudioData(await blob.arrayBuffer());
-        if(token!==epoch)return;
-        if(decoded.duration<0.45)throw Error('Die Aufnahme ist zu kurz. Sprich mindestens eine halbe Sekunde.');
-        if(decoded.duration>maxSeconds+2)throw Error('Die Aufnahme ist zu lang.');
-        normalizeRecording(decoded);
-        const flipped=reverseBuffer(decoded,audio);
-        if(isAttempt){attempt=decoded;result=flipped;stage=2;}else{original=decoded;reversed=flipped;stage=1;}
-        message='';
-      }catch(err){if(token===epoch)message=safeError(err);}
-      finally{if(token===epoch){decoding=false;render();}}
-    };
-    r.start();preparing=false;recordStart=performance.now();render();
-    timer=setInterval(()=>{const elapsed=(performance.now()-recordStart)/1000;const t=$('timer');if(t)t.textContent=Math.min(maxSeconds,elapsed).toFixed(1).replace('.',',')+' / 15 s';if(elapsed>=maxSeconds)stopRecord();},100);
+    r.onstop=()=>{void finishCapture(token,isAttempt,async()=>{const blob=new Blob(chunks,{type:r.mimeType||type||''});if(!blob.size)throw Error('Die Aufnahme ist leer.');return getContext().decodeAudioData(await blob.arrayBuffer());},'MediaRecorder');};
+    r.start();startTimer();
   }catch(err){if(token===epoch){cancelAudio();message=safeError(err);render();}}
 }
 function stopRecord(){if(!recorder||recorder.state==='inactive')return;clearTimer();try{recorder.stop();}catch(err){cancelAudio();message=safeError(err);render();}}
@@ -111,7 +154,7 @@ async function playClip(name,slow=false){
   let player=null;
   try{
     setAudioSession('playback');playbackURL=URL.createObjectURL(bufferToWav(buffer));
-    player=new Audio();player.preload='auto';player.src=playbackURL;player.volume=1;player.defaultPlaybackRate=slow?0.7:1;player.playbackRate=player.defaultPlaybackRate;player.preservesPitch=true;source=player;
+    player=new Audio();player.preload='auto';player.src=playbackURL;player.volume=1;player.defaultPlaybackRate=slow?0.8:1;player.playbackRate=player.defaultPlaybackRate;player.preservesPitch=false;source=player;
     player.onended=()=>{if(source===player){stopPlayback();render();}};
     player.onerror=()=>{if(source===player){stopPlayback();message='Wiedergabe fehlgeschlagen. Bitte versuche es erneut.';render();}};
     // Call play directly from the button gesture (important for mobile Safari).
@@ -148,7 +191,7 @@ function render(){
   $('mode-info').innerHTML=info;
   let html='';
   if(stage===0){html='<h1>Sag etwas.</h1><p class="intro">Nimm ein Wort oder einen kurzen Satz auf. Jede Sprache ist erlaubt.</p>'+recorderPanel();}
-  if(stage===1){html='<h1>Hör genau hin.</h1><p class="intro">Höre deine Aufnahme rückwärts. Versuche anschließend, die Laute genauso nachzusprechen.</p><div class="panel">'+playBtn('Rückwärts anhören','reversed')+playBtn('Langsam anhören','reversed',true)+playBtn('Original testen','original')+'<p class="helper" style="margin-top:10px">Tipp: Stelle bei der Wiedergabe die Medienlautstärke deines Geräts ein.</p></div>'+recorderPanel();}
+  if(stage===1){html='<h1>Hör genau hin.</h1><p class="intro">Höre deine Aufnahme rückwärts. Versuche anschließend, die Laute genauso nachzusprechen.</p><div class="panel">'+playBtn('Rückwärts anhören','reversed')+playBtn('Langsam anhören (tiefer)','reversed',true)+playBtn('Original testen','original')+'<p class="helper" style="margin-top:10px">Tipp: Stelle bei der Wiedergabe die Medienlautstärke deines Geräts ein.</p></div>'+recorderPanel();}
   if(stage===2){html='<h1>Wie nah bist du dran?</h1><p class="intro">Dein Versuch wurde wieder umgedreht. Vergleiche ihn mit der ursprünglichen Aufnahme.</p><div class="panel">'+playBtn('Original','original')+playBtn('Dein umgedrehter Versuch','result')+playBtn('Dein gesprochener Versuch','attempt')+'</div>';
     if(!completed){html+='<div class="panel"><h2>Wie ähnlich klingt es?</h2><p class="helper">'+(mode==='party'?'Bewertet gemeinsam, wie gut der Versuch gelungen ist.':'Bewerte deinen Versuch selbst.')+'</p><div class="rate" aria-label="Bewertung">'+[1,2,3,4,5].map(n=>'<button data-rating="'+n+'" aria-pressed="'+(rating===n)+'">'+n+'</button>').join('')+'</div><div class="scale"><span>Kaum ähnlich</span><span>Sehr ähnlich</span></div></div><button class="primary" id="finish">Runde abschließen</button><button class="quiet" id="retry">Noch einmal versuchen</button>';}
     else{html+='<div class="panel"><h2>Runde geschafft!</h2><p class="helper">Deine Bewertung: '+rating+' von 5 Punkten.</p></div><button class="primary" id="next">'+(mode==='party'?'Nächste Person':'Neue Runde')+' →</button>';}
